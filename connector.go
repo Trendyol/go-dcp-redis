@@ -154,7 +154,7 @@ func newConnector(cf any, mapper Mapper) (Connector, error) {
 
 	dcp, err := dcp.NewDcp(&cfg.Dcp, connector.listener)
 	if err != nil {
-		logger.Log.Error("Dcp error: %v", err)
+		logger.Log.Error("Dcp error", "error", err)
 		return nil, err
 	}
 
@@ -224,11 +224,11 @@ func printConfiguration(cfg config.Redis) {
 
 	dst := &bytes.Buffer{}
 	if err := json.Compact(dst, configJSON); err != nil {
-		logger.Log.Error("error while print redis configuration, err: %v", err)
+		logger.Log.Error("error while print redis configuration", "error", err)
 		panic(err)
 	}
 
-	logger.Log.Info("using redis config: %v", dst.String())
+	logger.Log.Info("using redis config", "config", dst.String())
 }
 
 const maskedPassword = "*****"

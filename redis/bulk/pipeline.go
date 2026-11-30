@@ -139,8 +139,15 @@ func (b *Bulk) execute(c client.RedisClient, cmds []*redis.Command) error {
 
 		cmds = retrySet(cmds, errs)
 		b.retriedCommands.Add(int64(len(cmds)))
-		logger.Log.Warn("retrying %d redis commands (%d failed, attempt %d/%d) in %v, err: %v",
-			len(cmds), failed, attempt+1, b.maxRetries, backoff, firstErr)
+		logger.Log.Warn(
+			"retrying redis commands",
+			"commands", len(cmds),
+			"failed", failed,
+			"attempt", attempt+1,
+			"maxRetries", b.maxRetries,
+			"backoff", backoff,
+			"error", firstErr,
+		)
 		time.Sleep(backoff)
 		backoff = nextBackoff(backoff, b.retryMaxBackoff, !reloadCluster)
 	}
