@@ -79,7 +79,9 @@ jobs:
           go-version: "1.24"
 
       - name: Start containers for Redis Cluster
-        run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-4 redis-cluster-5 redis-cluster-6 redis-cluster-init
+        run: |
+          docker compose up --wait --build --force-recreate --remove-orphans couchbase redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-4 redis-cluster-5 redis-cluster-6
+          docker compose up --no-deps --exit-code-from redis-cluster-init redis-cluster-init
 
       - name: Docker status
         run: sleep 60 && docker ps -a && docker logs go-dcp-redis-couchbase-1 && docker logs go-dcp-redis-redis-cluster-1-1
