@@ -26,7 +26,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
         with:
-          go-version: "1.24"
+          go-version: "1.26"
 
       - name: Start containers for standalone Redis
         run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis
@@ -48,7 +48,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
         with:
-          go-version: "1.24"
+          go-version: "1.26"
 
       - name: Start containers for Redis Sentinel
         run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis-master redis-sentinel-1 redis-sentinel-2 redis-sentinel-3
@@ -76,7 +76,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
         with:
-          go-version: "1.24"
+          go-version: "1.26"
 
       - name: Start containers for Redis Cluster
         run: |
@@ -106,7 +106,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
         with:
-          go-version: "1.24"
+          go-version: "1.26"
 
       - name: Start containers for multiple Redis instances
         run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis redis-master
