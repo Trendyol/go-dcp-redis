@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 
 	jsoniter "github.com/json-iterator/go"
-	"github.com/rs/zerolog"
 
 	dcpCouchbase "github.com/Trendyol/go-dcp/couchbase"
 
@@ -154,7 +154,7 @@ func newConnector(cf any, mapper Mapper) (Connector, error) {
 
 	dcp, err := dcp.NewDcp(&cfg.Dcp, connector.listener)
 	if err != nil {
-		logger.Log.Error("Dcp error: %v", err)
+		logger.Log.Error("Dcp error", "error", err)
 		return nil, err
 	}
 
@@ -201,8 +201,8 @@ func (c ConnectorBuilder) Build() (Connector, error) {
 	return newConnector(c.config, c.mapper)
 }
 
-func (c ConnectorBuilder) SetLogger(zero zerolog.Logger) ConnectorBuilder {
-	logger.Set(zero)
+func (c ConnectorBuilder) SetLogger(l *slog.Logger) ConnectorBuilder {
+	logger.Set(l)
 	return c
 }
 
@@ -224,11 +224,11 @@ func printConfiguration(cfg config.Redis) {
 
 	dst := &bytes.Buffer{}
 	if err := json.Compact(dst, configJSON); err != nil {
-		logger.Log.Error("error while print redis configuration, err: %v", err)
+		logger.Log.Error("error while print redis configuration", "error", err)
 		panic(err)
 	}
 
-	logger.Log.Info("using redis config: %v", dst.String())
+	logger.Log.Info("using redis config", "config", dst.String())
 }
 
 const maskedPassword = "*****"

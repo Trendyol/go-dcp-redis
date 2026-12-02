@@ -61,10 +61,10 @@ func testRedisConnection(t *testing.T, configFile string, redisConfig config.Red
 				t.Fatalf("redis query error %s", err)
 			}
 
-			logger.Log.Info("found %d keys", len(keys))
+			logger.Log.Info("found keys", "count", len(keys))
 
 			if len(keys) >= 100 { // Check for at least 100 keys
-				logger.Log.Info("test completed successfully - found %d keys", len(keys))
+				logger.Log.Info("test completed successfully", "keys", len(keys))
 
 				// Wait a bit more to let any pending DCP events finish processing
 				logger.Log.Info("waiting for pending events to finish...")

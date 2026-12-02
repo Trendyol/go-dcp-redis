@@ -138,7 +138,7 @@ func newBulk(
 }
 
 func defaultFatal(err error) {
-	logger.Log.Error("error while redis exec, err: %v", err)
+	logger.Log.Error("error while redis exec", "error", err)
 	panic(err)
 }
 
