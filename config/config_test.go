@@ -1,97 +1,124 @@
 package config
 
 import (
+	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 	"time"
+
+	dcpConfig "github.com/Trendyol/go-dcp/config"
 )
 
-func TestConnector_ApplyDefaults(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    Connector
-		expected Connector
-	}{
-		{
-			name:  "empty config gets defaults",
-			input: Connector{Redis: Redis{}},
-			expected: Connector{
-				Redis: Redis{
-					Port:                6379,
-					BatchTickerDuration: 10 * time.Second,
-				},
-			},
+func validTestConnector() *Connector {
+	cfg := &Connector{
+		Redis: Redis{
+			Host:     "localhost",
+			Port:     6379,
+			Username: "default",
+			Password: "redis-secret-pass",
 		},
-		{
-			name:  "custom port preserved",
-			input: Connector{Redis: Redis{Port: 6380}},
-			expected: Connector{
-				Redis: Redis{
-					Port:                6380,
-					BatchTickerDuration: 10 * time.Second,
-				},
-			},
-		},
-		{
-			name: "collection key mapping storage type defaults to string",
-			input: Connector{
-				Redis: Redis{
-					CollectionKeyMapping: []CollectionKeyMapping{{Collection: "test"}},
-				},
-			},
-			expected: Connector{
-				Redis: Redis{
-					Port:                6379,
-					BatchTickerDuration: 10 * time.Second,
-					CollectionKeyMapping: []CollectionKeyMapping{
-						{Collection: "test", StorageType: "string"},
-					},
-				},
-			},
+		Dcp: dcpConfig.Dcp{
+			Hosts:      []string{"couchbase://srcu:srcsecret@127.0.0.1:8091"},
+			Username:   "srcu",
+			Password:   "dcp-secret-pass",
+			BucketName: "src",
 		},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.input.ApplyDefaults()
-
-			if tt.input.Redis.Port != tt.expected.Redis.Port {
-				t.Errorf("Port = %d, want %d", tt.input.Redis.Port, tt.expected.Redis.Port)
-			}
-
-			if tt.input.Redis.BatchTickerDuration != tt.expected.Redis.BatchTickerDuration {
-				t.Errorf("BatchTickerDuration = %v, want %v", tt.input.Redis.BatchTickerDuration, tt.expected.Redis.BatchTickerDuration)
-			}
-
-			if len(tt.input.Redis.CollectionKeyMapping) > 0 {
-				actual := tt.input.Redis.CollectionKeyMapping[0].StorageType
-				expected := tt.expected.Redis.CollectionKeyMapping[0].StorageType
-				if actual != expected {
-					t.Errorf("StorageType = %s, want %s", actual, expected)
-				}
-			}
-		})
-	}
+	cfg.ApplyDefaults()
+	return cfg
 }
 
-func TestRedisInstancesApplyDefaults(t *testing.T) {
-	cfg := Connector{Redis: Redis{
-		Instances: map[string]RedisInstance{
-			"eu": {Host: "redis-eu"},
-			"us": {Host: "redis-us", Port: 6380},
-		},
-	}}
+func TestConnectorApplyDefaultsAndPreserveCallerSettings(t *testing.T) {
+	var nilCfg *Connector
+	nilCfg.ApplyDefaults()
 
+	cfg := Connector{
+		Redis: Redis{
+			CollectionKeyMapping: []CollectionKeyMapping{{Collection: "test"}},
+			Instances: map[string]RedisInstance{
+				"eu": {Host: "redis-eu"},
+				"us": {Host: "redis-us", Port: 6380},
+			},
+		},
+	}
 	cfg.ApplyDefaults()
 
-	if got := cfg.Redis.Instances["eu"].Port; got != 6379 {
-		t.Errorf("eu Port = %d, want 6379", got)
+	if cfg.Redis.Port != DefaultPort || cfg.Redis.BatchTickerDuration != DefaultBatchTickerDuration ||
+		cfg.Redis.BatchSizeLimit != DefaultBatchSizeLimit || cfg.Redis.ConcurrentRequest != DefaultConcurrentRequest ||
+		cfg.Redis.MaxRetries != DefaultMaxRetries || cfg.Redis.RequestTimeout != DefaultRequestTimeout ||
+		cfg.Redis.DialTimeout != DefaultDialTimeout || cfg.Redis.ReadTimeout != DefaultReadTimeout ||
+		cfg.Redis.WriteTimeout != DefaultWriteTimeout || cfg.Redis.PoolSize != 16 || cfg.Redis.MinIdleConns != 4 {
+		t.Fatalf("unexpected defaults: %+v", cfg.Redis)
 	}
-	if got := cfg.Redis.Instances["us"].Port; got != 6380 {
-		t.Errorf("us Port = %d, want 6380", got)
+	if cfg.Redis.CollectionKeyMapping[0].StorageType != "string" {
+		t.Fatalf("expected string storageType, got %q", cfg.Redis.CollectionKeyMapping[0].StorageType)
+	}
+	if cfg.Redis.Instances["eu"].Port != 6379 || cfg.Redis.Instances["us"].Port != 6380 {
+		t.Fatalf("unexpected instance ports: %+v", cfg.Redis.Instances)
+	}
+	if cfg.Dcp.Dcp.Config.Priority != dcpConfig.DcpPriorityHigh {
+		t.Fatalf("expected default priority high, got %q", cfg.Dcp.Dcp.Config.Priority)
+	}
+	if cfg.Dcp.Checkpoint.Type != "auto" || cfg.Dcp.Checkpoint.Interval != 0 {
+		t.Fatalf("expected checkpoint auto with 0 interval (go-dcp 60s), got %+v", cfg.Dcp.Checkpoint)
+	}
+
+	custom := Connector{
+		Redis: Redis{
+			Port:                6380,
+			BatchTickerDuration: 5 * time.Second,
+			BatchSizeLimit:      500,
+			ConcurrentRequest:   8,
+			MaxRetries:          -1,
+			RequestTimeout:      12 * time.Second,
+			PoolSize:            64,
+			MinIdleConns:        10,
+		},
+		Dcp: dcpConfig.Dcp{
+			Checkpoint: dcpConfig.Checkpoint{Type: "  MANUAL "},
+			Dcp:        dcpConfig.ExternalDcp{Config: dcpConfig.ExternalDcpConfig{Priority: "low"}},
+		},
+	}
+	custom.ApplyDefaults()
+	if custom.Redis.Port != 6380 || custom.Redis.BatchTickerDuration != 5*time.Second ||
+		custom.Redis.MaxRetries != -1 || custom.Redis.PoolSize != 64 ||
+		custom.Dcp.Dcp.Config.Priority != "low" || custom.Dcp.Checkpoint.Type != "manual" {
+		t.Fatalf("caller values overwritten: %+v", custom)
 	}
 }
 
-func TestRedisDefaultInstance(t *testing.T) {
+func TestCloneDeepCopies(t *testing.T) {
+	var nilCfg *Connector
+	if nilCfg.Clone() != nil {
+		t.Fatal("expected nil Clone")
+	}
+
+	orig := validTestConnector()
+	orig.Redis.Sentinel = &RedisSentinel{MasterName: "m", SentinelAddrs: []string{"s1:26379"}}
+	orig.Redis.Cluster = &RedisCluster{Addrs: []string{"c1:7000"}}
+	orig.Redis.TLS = &RedisTLS{Enabled: true, ServerName: "s"}
+	orig.Redis.Instances = map[string]RedisInstance{
+		"eu": {Host: "redis-eu", Sentinel: &RedisSentinel{SentinelAddrs: []string{"es:26379"}}},
+	}
+	orig.Redis.CollectionKeyMapping = []CollectionKeyMapping{{Collection: "orders", Target: "eu"}}
+
+	cp := orig.Clone()
+	cp.Redis.Sentinel.SentinelAddrs[0] = "mut"
+	cp.Redis.Cluster.Addrs[0] = "mut"
+	cp.Redis.TLS.ServerName = "mut"
+	cp.Redis.Instances["eu"] = RedisInstance{Host: "mut"}
+	cp.Redis.CollectionKeyMapping[0].Target = "mut"
+	cp.Dcp.Hosts[0] = "mut"
+
+	if orig.Redis.Sentinel.SentinelAddrs[0] != "s1:26379" || orig.Redis.Cluster.Addrs[0] != "c1:7000" ||
+		orig.Redis.TLS.ServerName != "s" || orig.Redis.Instances["eu"].Host != "redis-eu" ||
+		orig.Redis.CollectionKeyMapping[0].Target != "eu" || orig.Dcp.Hosts[0] == "mut" {
+		t.Fatal("Clone did not deep copy")
+	}
+}
+
+func TestRedisDefaultInstanceAndValidate(t *testing.T) {
 	sentinel := &RedisSentinel{MasterName: "mymaster"}
 	cfg := Redis{
 		Host:     "localhost",
@@ -101,66 +128,47 @@ func TestRedisDefaultInstance(t *testing.T) {
 		DB:       2,
 		Sentinel: sentinel,
 	}
-
 	got := cfg.DefaultInstance()
-
-	want := RedisInstance{Host: "localhost", Port: 6380, Username: "user", Password: "pass", DB: 2, Sentinel: sentinel}
-	if got != want {
-		t.Errorf("DefaultInstance() = %+v, want %+v", got, want)
+	if got.Host != "localhost" || got.Port != 6380 || got.DB != 2 || got.Sentinel != sentinel {
+		t.Fatalf("DefaultInstance() = %+v", got)
 	}
-}
+	if !cfg.HasAddress() || (&Redis{}).HasAddress() {
+		t.Fatal("unexpected HasAddress")
+	}
 
-func TestRedisValidate(t *testing.T) {
 	instances := map[string]RedisInstance{"eu": {Host: "redis-eu"}}
-
 	tests := []struct {
 		name    string
 		wantErr string
 		redis   Redis
 	}{
-		{
-			name:  "no targets",
-			redis: Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users"}}},
-		},
-		{
-			name: "known target",
-			redis: Redis{
-				Instances:            instances,
-				CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "eu"}},
-			},
-		},
-		{
-			name: "unknown target",
-			redis: Redis{
-				Instances:            instances,
-				CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "us"}},
-			},
-			wantErr: `collection "users": unknown redis target "us"`,
-		},
-		{
-			name:    "target without instances",
-			redis:   Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "eu"}}},
-			wantErr: `collection "users": unknown redis target "eu"`,
-		},
-		{
-			name:    "instance without address",
-			redis:   Redis{Instances: map[string]RedisInstance{"eu": {Port: 6379}}},
-			wantErr: `redis instance "eu": host, sentinel or cluster is required`,
-		},
-		{
-			name: "sentinel instance",
-			redis: Redis{Instances: map[string]RedisInstance{
-				"eu": {Sentinel: &RedisSentinel{MasterName: "mymaster", SentinelAddrs: []string{"sentinel:26379"}}},
-			}},
-		},
-		{
-			name: "cluster instance",
-			redis: Redis{Instances: map[string]RedisInstance{
-				"eu": {Cluster: &RedisCluster{Addrs: []string{"node:7000"}}},
-			}},
-		},
+		{name: "no targets", redis: Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users"}}}},
+		{name: "known target", redis: Redis{Instances: instances, CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "eu"}}}},
+		{name: "unknown target", redis: Redis{Instances: instances, CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "us"}}}, wantErr: `collection "users": unknown redis target "us"`},
+		{name: "target without instances", redis: Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "users", Target: "eu"}}}, wantErr: `collection "users": unknown redis target "eu"`},
+		{name: "instance without address", redis: Redis{Instances: map[string]RedisInstance{"eu": {Port: 6379}}}, wantErr: `redis instance "eu": host, sentinel or cluster is required`},
+		{name: "sentinel instance", redis: Redis{Instances: map[string]RedisInstance{"eu": {Sentinel: &RedisSentinel{MasterName: "mymaster", SentinelAddrs: []string{"sentinel:26379"}}}}}},
+		{name: "cluster instance", redis: Redis{Instances: map[string]RedisInstance{"eu": {Cluster: &RedisCluster{Addrs: []string{"node:7000"}}}}}},
+		{name: "bad storageType", redis: Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "u", StorageType: "xml"}}}, wantErr: "unsupported storageType"},
+		{name: "negative mapping ttl", redis: Redis{CollectionKeyMapping: []CollectionKeyMapping{{Collection: "u", TTL: -time.Second}}}, wantErr: "ttl cannot be negative"},
+		{name: "control char host", redis: Redis{Host: "bad\nhost"}, wantErr: "control characters"},
+		{name: "negative db", redis: Redis{Host: "localhost", DB: -1}, wantErr: "db: cannot be negative"},
+		{name: "negative dial timeout", redis: Redis{Host: "localhost", DialTimeout: -time.Second}, wantErr: "cannot be negative"},
+		{name: "poolSize too large", redis: Redis{Host: "localhost", PoolSize: maxPoolSizeLimit + 1}, wantErr: "poolSize"},
+		{name: "negative minIdle", redis: Redis{Host: "localhost", MinIdleConns: -1}, wantErr: "minIdleConns"},
+		{name: "sentinel missing master", redis: Redis{Sentinel: &RedisSentinel{SentinelAddrs: []string{"s:26379"}}}, wantErr: "masterName"},
+		{name: "sentinel bad addr", redis: Redis{Sentinel: &RedisSentinel{MasterName: "m", SentinelAddrs: []string{" s:26379"}}}, wantErr: "invalid address"},
+		{name: "cluster bad addr", redis: Redis{Cluster: &RedisCluster{Addrs: []string{"c:7000\n"}}}, wantErr: "invalid address"},
+		{name: "tls partial mtls", redis: Redis{Host: "localhost", TLS: &RedisTLS{CertPath: "/a.pem"}}, wantErr: "certPath and keyPath"},
+		{name: "tls control char", redis: Redis{Host: "localhost", TLS: &RedisTLS{ServerName: "a\x00"}}, wantErr: "control characters"},
+		{name: "batchSize too large", redis: Redis{BatchSizeLimit: maxBatchSizeLimit + 1}, wantErr: "batchSizeLimit"},
+		{name: "bad byte limit", redis: Redis{BatchByteSizeLimit: "invalid"}, wantErr: "batchByteSizeLimit"},
+		{name: "negative ticker", redis: Redis{BatchTickerDuration: -time.Second}, wantErr: "batchTickerDuration"},
+		{name: "concurrent too large", redis: Redis{ConcurrentRequest: maxConcurrentRequest + 1}, wantErr: "concurrentRequest"},
+		{name: "maxRetries too small", redis: Redis{MaxRetries: -2}, wantErr: "maxRetries"},
+		{name: "negative defaultTTL", redis: Redis{DefaultTTL: -time.Second}, wantErr: "defaultTTL"},
+		{name: "negative requestTimeout", redis: Redis{RequestTimeout: -time.Second}, wantErr: "requestTimeout"},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := tt.redis.Validate()
@@ -170,87 +178,111 @@ func TestRedisValidate(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("Validate() = %v, want %q", err, tt.wantErr)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Validate() = %v, want substring %q", err, tt.wantErr)
 			}
 		})
 	}
+
+	var nilConn *Connector
+	if err := nilConn.Validate(); err == nil {
+		t.Fatal("expected error for nil Connector")
+	}
+	var nilRedis *Redis
+	if err := nilRedis.Validate(); err == nil {
+		t.Fatal("expected error for nil Redis")
+	}
+	if err := nilRedis.ValidateRuntime(); err == nil {
+		t.Fatal("expected error for nil Redis runtime")
+	}
+	badCP := validTestConnector()
+	badCP.Dcp.Checkpoint.Type = "bad"
+	if err := badCP.Validate(); err == nil {
+		t.Fatal("expected invalid checkpoint.type error")
+	}
 }
 
-func TestRedisClusterConfig(t *testing.T) {
-	t.Run("cluster config with addrs", func(t *testing.T) {
-		cfg := Redis{
-			Cluster: &RedisCluster{
-				Addrs: []string{
-					"localhost:7000",
-					"localhost:7001",
-					"localhost:7002",
-				},
-				RouteByLatency: true,
-				RouteRandomly:  false,
-				ReadOnly:       true,
-			},
+func TestNormalizeCheckpointAndParseByteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+		err  bool
+	}{
+		{"", "auto", false},
+		{"AUTO", "auto", false},
+		{" manual ", "manual", false},
+		{"periodic", "", true},
+	} {
+		got, err := NormalizeCheckpointType(tc.in)
+		if (err != nil) != tc.err || got != tc.want {
+			t.Errorf("NormalizeCheckpointType(%q)=(%q,%v) want (%q,%v)", tc.in, got, err, tc.want, tc.err)
 		}
+	}
 
-		if len(cfg.Cluster.Addrs) != 3 {
-			t.Errorf("Addrs count = %d, want 3", len(cfg.Cluster.Addrs))
+	for _, tc := range []struct {
+		raw  any
+		want int64
+	}{
+		{1024, 1024},
+		{int64(2048), 2048},
+		{uint64(4096), 4096},
+		{float64(8192), 8192},
+		{"2kb", 2048},
+		{"10mb", 10 << 20},
+		{"1gib", 1 << 30},
+	} {
+		got, err := ParseBatchByteSizeLimit(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseBatchByteSizeLimit(%v)=(%d,%v) want %d", tc.raw, got, err, tc.want)
 		}
-
-		if !cfg.Cluster.RouteByLatency {
-			t.Error("RouteByLatency should be true")
+	}
+	for _, bad := range []any{nil, 0, -1, uint64(math.MaxUint64), math.NaN(), math.Inf(1), 1.5, "", "0mb", "2gb", "abc", struct{}{}} {
+		if _, err := ParseBatchByteSizeLimit(bad); err == nil {
+			t.Errorf("expected error for %#v", bad)
 		}
-
-		if cfg.Cluster.RouteRandomly {
-			t.Error("RouteRandomly should be false")
-		}
-
-		if !cfg.Cluster.ReadOnly {
-			t.Error("ReadOnly should be true")
-		}
-	})
-
-	t.Run("cluster config with credentials", func(t *testing.T) {
-		cfg := Redis{
-			Username: "default_user",
-			Password: "default_pass",
-			Cluster: &RedisCluster{
-				Addrs:    []string{"localhost:7000"},
-				Username: "cluster_user",
-				Password: "cluster_pass",
-			},
-		}
-
-		// Cluster credentials should take priority
-		if cfg.Cluster.Username != "cluster_user" {
-			t.Errorf("Cluster Username = %s, want cluster_user", cfg.Cluster.Username)
-		}
-
-		if cfg.Cluster.Password != "cluster_pass" {
-			t.Errorf("Cluster Password = %s, want cluster_pass", cfg.Cluster.Password)
-		}
-	})
+	}
+	if (&Redis{BatchByteSizeLimit: "bad"}).BatchByteSizeLimitBytes() != DefaultBatchByteSizeLimit {
+		t.Fatal("expected fallback default byte limit")
+	}
 }
 
-func TestRedisSentinelConfig(t *testing.T) {
-	t.Run("sentinel config structure", func(t *testing.T) {
-		cfg := Redis{
-			Sentinel: &RedisSentinel{
-				MasterName: "mymaster",
-				SentinelAddrs: []string{
-					"localhost:26379",
-					"localhost:26380",
-				},
-				Username: "sentinel_user",
-				Password: "sentinel_pass",
-			},
-		}
+func TestSanitizeAndRedaction(t *testing.T) {
+	if SanitizeCredentialsInText("") != "" || SanitizeCredentialsInText("plain") != "plain" {
+		t.Fatal("unexpected plain sanitize")
+	}
+	in := "keep https://public.example.com/a(b)[c]{d} and scrub (redis://u:secret(1)@r.local:6379/0), redis://tok@r2:6379; ok."
+	got := SanitizeCredentialsInText(in)
+	if strings.Contains(got, "secret") || strings.Contains(got, "tok@") {
+		t.Fatalf("leaked secret in %q", got)
+	}
+	if !strings.Contains(got, "https://public.example.com/a(b)[c]{d}") || !strings.Contains(got, "u:*****@r.local:6379/0)") {
+		t.Fatalf("corrupted sanitized text: %q", got)
+	}
 
-		if cfg.Sentinel.MasterName != "mymaster" {
-			t.Errorf("MasterName = %s, want mymaster", cfg.Sentinel.MasterName)
-		}
+	cfg := validTestConnector()
+	cfg.Redis.Sentinel = &RedisSentinel{MasterName: "m", Password: "sent-secret", SentinelAddrs: []string{"redis://su:spw@s:26379"}}
+	cfg.Redis.Cluster = &RedisCluster{Password: "clus-secret", Addrs: []string{"redis://cu:cpw@c:7000"}}
+	cfg.Redis.Instances = map[string]RedisInstance{
+		"eu": {Host: "redis://eu:eupw@r-eu:6379", Password: "inst-secret"},
+	}
+	cfg.Dcp.API.AuthToken = "api-secret"
+	cfg.Dcp.Metadata.Config = map[string]string{
+		"bucket":   "meta",
+		"password": "meta-secret",
+		"endpoint": "https://mu:mpw@m.local",
+		"empty":    "",
+	}
 
-		if len(cfg.Sentinel.SentinelAddrs) != 2 {
-			t.Errorf("SentinelAddrs count = %d, want 2", len(cfg.Sentinel.SentinelAddrs))
+	rendered := cfg.String()
+	for _, s := range []string{"redis-secret-pass", "dcp-secret-pass", "srcsecret", "sent-secret", "spw", "clus-secret", "cpw", "eupw", "inst-secret", "api-secret", "meta-secret", "mpw"} {
+		if strings.Contains(rendered, s) {
+			t.Fatalf("secret %q leaked in %s", s, rendered)
 		}
-	})
+	}
+	if !json.Valid([]byte(rendered)) || cfg.LogValue().String() != rendered {
+		t.Fatal("invalid Connector JSON/LogValue")
+	}
+	if cfg.Redis.LogValue().String() != cfg.Redis.String() || cfg.Redis.Instances["eu"].String() == "" {
+		t.Fatal("invalid Redis/RedisInstance String/LogValue")
+	}
 }

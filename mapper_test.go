@@ -106,7 +106,7 @@ func TestFindCollectionKeyMappingConcurrent(t *testing.T) {
 
 	collections := []string{"col1", "col2", "col3"}
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		go func(idx int) {
 			defer wg.Done()
 			name := collections[idx%len(collections)]
@@ -141,7 +141,7 @@ func TestFindCollectionKeyMappingConcurrentWithSet(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		go func(idx int) {
 			defer wg.Done()
 			if idx%10 == 0 {

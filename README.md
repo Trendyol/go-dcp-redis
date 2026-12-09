@@ -1,330 +1,169 @@
-# Go Dcp Redis [![Go Reference](https://pkg.go.dev/badge/github.com/Trendyol/go-dcp-redis.svg)](https://pkg.go.dev/github.com/Trendyol/go-dcp-redis) [![Go Report Card](https://goreportcard.com/badge/github.com/Trendyol/go-dcp-redis)](https://goreportcard.com/report/github.com/Trendyol/go-dcp-redis) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Trendyol/go-dcp-redis/badge)](https://scorecard.dev/viewer/?uri=github.com/Trendyol/go-dcp-redis)
+# Go Dcp Redis
 
-**Go Dcp Redis** streams documents from Couchbase Database Change Protocol (DCP) and writes to
-Redis in near real-time.
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Trendyol/go-dcp-redis/badge)](https://scorecard.dev/viewer/?uri=github.com/Trendyol/go-dcp-redis) [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Trendyol/go-dcp-redis/badges/coverage.json)](https://github.com/Trendyol/go-dcp-redis/actions/workflows/build.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/Trendyol/go-dcp-redis.svg)](https://pkg.go.dev/github.com/Trendyol/go-dcp-redis) [![Go Report Card](https://goreportcard.com/badge/github.com/Trendyol/go-dcp-redis)](https://goreportcard.com/report/github.com/Trendyol/go-dcp-redis)
+
+Stream documents from Couchbase DCP to Redis (Standalone, Sentinel, Cluster, or multi-instance) in near real-time with [go-dcp](https://github.com/Trendyol/go-dcp) (`BatchConsumer`, at-least-once ack-gated checkpoints).
 
 ## Features
 
-- Custom Redis commands **per** DCP event.
-- **Multiple Redis operations** for a DCP event(see [Example](#example)).
-- Handling different DCP events such as **expiration, deletion and mutation**(see [Example](#example)).
-- **Pipelined, batched writes**: DCP events are buffered and sent to Redis as pipelines (one per Redis
-  instance), so throughput is not bound to one Redis round trip per event. Order is preserved per key.
-- **Retries transient Redis errors** (`OOM`, `BUSY`, `LOADING`, `TRYAGAIN`, `CLUSTERDOWN`, `MASTERDOWN`,
-  `READONLY`, network errors) with backoff instead of crashing the connector.
-- **Managing batch configurations** such as batch size, batch byte size and checkpoint commit interval.
-- **Multiple storage types** (string, hash, json) with TTL support.
-- **Redis Sentinel support** for high availability deployments.
-- **Redis Cluster support** for horizontal scaling and high availability.
-- **Multiple Redis instances**: route each collection to a different Redis (standalone, Sentinel or Cluster) from config.
-- **Scale up and down** by custom membership algorithms(Couchbase, KubernetesHa, Kubernetes StatefulSet or
-  Static, see [examples](https://github.com/Trendyol/go-dcp#examples)).
-- **Easily manageable configurations**.
+* **Pipelined concurrent Redis writes** (`concurrentRequest: 4`) sending one pipeline per target instance while preserving strict per-`(target, key)` ordering (and barrier ordering for keyless raw commands) plus FIFO offset acknowledgment.
+* **Typed & raw commands**: `redis.Set`, `redis.Del`, `redis.HSet`, `redis.HDel`, and `redis.Raw` (for module/custom commands like `ZADD`, `JSON.SET`, `HYRAT.SET`) with optional per-command `Target` routing.
+* **Resilient retries & command isolation**: full-jitter context-aware retries for transient Redis errors (`OOM`, `BUSY`, `LOADING`, `TRYAGAIN`, `CLUSTERDOWN`, `MASTERDOWN`, `READONLY`, network/pool timeouts) preserving key order, plus optional `bulk.SinkResponseHandler` for per-command error isolation and 15s bounded shutdown drain.
+* **Standalone, Sentinel, Cluster & Multi-Instance**: route collections (`scope.collection` or `collection`) to distinct named Redis deployments via `redis.instances` and `collectionKeyMapping[].target`, with `defaultTTL` fallback and TLS/mTLS support (`redis.tls.*`).
+* **Flexible mapping**: per-event `SetMapper`, batch-level `SetBatchMapper`, or zero-code `DefaultMapper` (`string`, `hash`, `json` storage types).
+* **Hardened config**: upfront validation, safe YAML `${ENV_VAR}` scalar expansion, and redacted password/URL logging across top-level, Sentinel, Cluster, and all named instances.
+* **Horizontal scaling & observability**: all `go-dcp` membership strategies (`Couchbase`, `KubernetesHa`, `Kubernetes StatefulSet`, `Static`) plus 23 Redis-sink Prometheus metrics (including `go-redis` pool telemetry).
 
-## Example
+## Benchmarks
 
-**Note:** If you prefer to use the default mapper by entering the configuration instead of creating a custom mapper, please refer to [this](#collection-key-mapping-configuration) topic.
-Otherwise, you can refer to the example provided below:
+**31,591** `travel-sample` JSON docs (`1,145 B` avg, `34.5 MiB` total, `_default._default`), Couchbase `8.0.4` → Redis `8` (`--appendonly yes`, finite mode with active Couchbase checkpoint metadata, Ryzen 9 7945HX 8 vCPU, `Go 1.26.0`, non-`-race`). Headline rows are 5-run medians with `FLUSHDB` between runs.
+
+| Configuration (`prio` / `conc` / `batch` / `cp`) | Time | Throughput | Speedup vs. `v0.0.6` | Peak Heap | Total Alloc |
+|:---|:---:|:---:|:---:|:---:|:---:|
+| Unmodified `v0.0.6` (`low` / `c1` / `1000` / `manual`) | 0.734s | 43,052 /s | 1.00× | 103.2 MiB | 146.5 MiB |
+| Legacy settings ordered (`low` / `c1` / `1000` / `manual`) | 0.819s | 38,587 /s | 0.90× | 35.2 MiB | 312.2 MiB |
+| Sync high priority (`high` / `c1` / `1000` / `auto`) | 0.550s | 57,390 /s | 1.33× | 36.1 MiB | 301.5 MiB |
+| **Default (`high` / `c4` / `1000` / `auto`)** | **0.344s** | **91,729 /s** | **2.13×** | **88.2 MiB** | **304.0 MiB** |
+| High concurrency (`high` / `c8` / `1000` / `auto`) | **0.324s** | **97,420 /s** | **2.26×** | **144.0 MiB** | **306.2 MiB** |
+
+> Compared against the ordered legacy-settings baseline (`0.819s`), defaults are **2.38× faster** (`0.344s`, **15% lower peak heap** than `v0.0.6`) and `c2`/`manual` reach **98k–101.5k /s** (`0.311s–0.322s`) while enforcing ack-after-write durability.
+
+<details>
+<summary>Full tuning matrix</summary>
+
+| Configuration (`prio` / `conc` / `batch` / `cp`) | Runs | Time | Throughput | Speedup vs. ordered baseline | Peak Heap | Total Alloc |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `low` / `c1` / `1000` / `auto` | 3 | 0.723s | 43,716 /s | 1.13× | 32.5 MiB | 299.0 MiB |
+| `low` / `c4` / `1000` / `auto` | 3 | 0.734s | 43,014 /s | 1.11× | 34.0 MiB | 295.8 MiB |
+| `high` / `c2` / `1000` / `auto` | 3 | 0.322s | 98,204 /s | 2.54× | 68.4 MiB | 302.0 MiB |
+| `high` / `c4` / `1000` / `manual` | 3 | 0.311s | 101,547 /s | 2.63× | 88.1 MiB | 307.0 MiB |
+| `high` / `c4` / `500` / `auto` | 3 | 0.336s | 94,008 /s | 2.44× | 51.6 MiB | 271.9 MiB |
+| `high` / `c4` / `2000` / `auto` | 5 | 0.343s | 92,087 /s | 2.39× | 146.6 MiB | 330.6 MiB |
+| `high` / `c4` / `4000` / `auto` | 3 | 0.397s | 79,518 /s | 2.06× | 195.9 MiB | 346.3 MiB |
+
+</details>
+
+## Quick Start
 
 ```go
 package main
 
 import (
-  "fmt"
-  "time"
-  dcpredis "github.com/Trendyol/go-dcp-redis"
-  "github.com/Trendyol/go-dcp-redis/couchbase"
-  "github.com/Trendyol/go-dcp-redis/redis"
+	"time"
+
+	dcpredis "github.com/Trendyol/go-dcp-redis"
+	"github.com/Trendyol/go-dcp-redis/couchbase"
+	"github.com/Trendyol/go-dcp-redis/redis"
 )
 
-func mapper(event couchbase.Context) []redis.Model {
-  var set = redis.Set{
-    Key:   fmt.Sprintf("doc:%s", string(event.Event.Key)),
-    Value: string(event.Event.Value),
-    TTL:   time.Hour * 24, // 24 hours TTL
-  }
-
-  return []redis.Model{&set}
+func mapper(ctx couchbase.Context) []redis.Model {
+	key := "doc:" + string(ctx.Event.Key)
+	if ctx.Event.IsMutated {
+		return []redis.Model{&redis.Set{Key: key, Value: string(ctx.Event.Value), TTL: 24 * time.Hour}}
+	}
+	if ctx.Event.IsDeleted || ctx.Event.IsExpired {
+		return []redis.Model{&redis.Del{Key: key}}
+	}
+	return nil
 }
 
 func main() {
-  connector, err := dcpredis.NewConnectorBuilder("config.yml").
-    SetMapper(mapper). // NOT NEEDED IF YOU'RE USING DEFAULT MAPPER. JUST CALL Build() FUNCTION
-    Build()
-  if err != nil {
-    panic(err)
-  }
-
-  defer connector.Close()
-  connector.Start()
+	c, err := dcpredis.NewConnectorBuilder("config.yml").
+		SetMapper(mapper). // omit to use DefaultMapper with collectionKeyMapping
+		Build()
+	if err != nil {
+		panic(err)
+	}
+	defer c.Close()
+	c.Start()
 }
 ```
 
-### Advanced Redis Usage Examples
+Examples: [Default Mapper](example/default-mapper/main.go) · [Simple](example/simple/main.go) · [Redis Sentinel](example/sentinel/main.go) · [Redis Cluster](example/cluster/main.go) · [Multi-Instance](example/multi-instance/main.go)
 
-**Hash Storage Example:**
+**Builder options:** `SetMapper` · `SetBatchMapper` · `SetSinkResponseHandler` · `SetClient` · `SetInstanceClients` · `SetMetadata` / `SetMetadataFunc` · `SetLogger` · `SetMetricCollectors` (plus `connector.GetRedisClient()` and `connector.GetRedisClientByCollection()`).
 
-```go
-func hashMapper(event couchbase.Context) []redis.Model {
-  return []redis.Model{
-    &redis.HSet{
-      Key:   fmt.Sprintf("user:%s", string(event.Event.Key)),
-      Field: "profile",
-      Value: string(event.Event.Value),
-      TTL:   time.Hour * 48,
-    },
-  }
-}
+> Use `redis.Raw{Operation: "ZADD", Key: "timeline", Args: []any{score, member}}` for arbitrary or module commands (e.g. `JSON.SET`, `HYRAT.SET`); nil replies (`NX`/`XX`) are not errors. Implement `bulk.SinkResponseHandler` (`OnSuccess`, `OnError`, optional `OnInit`/`Close`) to isolate per-command failures without stalling valid commands in the same batch (panic inside `OnError` to abort without acking).
+
+## Configuration
+
+See [go-dcp configuration](https://github.com/Trendyol/go-dcp#configuration) for DCP settings. YAML files support `${ENV_VAR}` scalar expansion. Checkpointing uses `go-dcp`'s default `checkpoint.type: "auto"` (`checkpoint.interval: 60s`) gated on `batch.Ack()`; set `checkpoint.type: "manual"` to commit synchronously after every flushed batch. Unset `dcp.config.priority` defaults to `"high"`.
+
+### Topologies
+
+* **Standalone:** set `redis.host` / `redis.port` (default `6379`) / `redis.db`.
+* **Sentinel:** set `redis.sentinel.masterName` and `redis.sentinel.sentinelAddrs` (takes priority over standalone).
+* **Cluster:** set `redis.cluster.addrs` (and optional `routeByLatency`, `routeRandomly`, `readOnly`; takes priority over Sentinel).
+* **Multi-Instance:** define named deployments under `redis.instances.<name>` (same connection fields as `redis.*`) and bind collections via `redis.collectionKeyMapping[].target` (or per command via `Target`).
+
+### Redis (`redis.*`)
+
+| Key | Type | Default | Description |
+|:---|:---|:---|:---|
+| `host` / `port` / `db` | string / uint16 / int | `""` / `6379` / `0` | Standalone target host, port, and DB index. |
+| `username` / `password` | string | | Redis ACL credentials (`password` redacted in logs). |
+| `sentinel` | object | | `masterName`, `sentinelAddrs`, optional Sentinel `username`/`password` (top-level `username`/`password` authenticate to Redis nodes). |
+| `cluster` | object | | `addrs`, optional `username`/`password`, `routeByLatency`, `routeRandomly`, `readOnly`. |
+| `tls` | object | | `enabled`, `rootCAPath`, `certPath`, `keyPath`, `serverName`, `insecureSkipVerify`. |
+| `instances` | map[string]object | | Named Redis deployments (`host`/`port`/`db`/`username`/`password`/`sentinel`/`cluster`/`tls`/timeouts/pool). |
+| `defaultTTL` | duration | `0` | Default key TTL applied when a collection mapping omits `ttl`. |
+| `batchSizeLimit` | int | `1000` | Max commands per pipeline flush (`1..1,000,000`). |
+| `batchByteSizeLimit` | int / string | `10mb` | Max estimated bytes per pipeline (max `1 GiB`). |
+| `batchTickerDuration` | duration | `1s` | Max wait before flushing a partial micro-batch. |
+| `concurrentRequest` | int | `4` | Max in-flight pipeline flushes (`1..256`; `1` = synchronous). |
+| `maxRetries` | int | `30` | Retries per transient command error (`-1` disables; max `100`). Backoff starts at `5ms` and doubles, capped at `1s` for back-pressure (`OOM`/`BUSY`/`TRYAGAIN`, ~23s total) and `3s` for failover/topology/network errors (~65s total, reloading cluster slots before retrying). |
+| `requestTimeout` | duration | `30s` | Per-attempt pipeline execution timeout. |
+| `dialTimeout` / `readTimeout` / `writeTimeout` | duration | `5s` / `10s` / `10s` | `go-redis` connection dial and socket I/O timeouts. |
+| `poolSize` / `minIdleConns` | int | `max(c*4,16)` / `min(max(c,4),pool)` | `go-redis` connection pool bounds (`poolSize` max `1024`). |
+| `collectionKeyMapping` | []object | | Entries with `collection` (`scope.collection` or `collection`), `keyPrefix`, `keySuffix`, `storageType` (`string`/`hash`/`json`), `hashField` (default `value`), `ttl`, and optional `target`. |
+
+## Metrics
+
+All `go-dcp` metrics ([reference](https://github.com/Trendyol/go-dcp#exposed-metrics)) and `prometheus.DefaultGatherer` are exposed automatically on `/metrics` alongside 23 Redis-sink metrics (`redis_connector_*`):
+
+<details>
+<summary>Show all 23 connector metrics</summary>
+
+| Metric | Type | Labels | Description |
+|:---|:---|:---|:---|
+| `redis_connector_latency_ms` | Gauge | — | Latest event-to-completion latency (ms). |
+| `redis_connector_latency_seconds` | Histogram | — | End-to-end event-to-completion latency (s). |
+| `redis_connector_bulk_request_process_latency_ms` | Gauge | — | Latest Redis pipeline flush duration (ms). |
+| `redis_connector_bulk_request_duration_seconds` | Histogram | — | Redis pipeline flush duration (s). |
+| `redis_connector_mapper_latency_ms` | Gauge | — | Latest mapper execution duration (ms). |
+| `redis_connector_mapper_duration_seconds` | Histogram | — | Micro-batch mapper execution duration (s). |
+| `redis_connector_bulk_request_size` | Gauge | — | Commands in the latest pipeline sent to Redis. |
+| `redis_connector_bulk_request_byte_size` | Gauge | — | Estimated payload bytes in the latest pipeline. |
+| `redis_connector_batch_in_flight` | Gauge | — | Current Redis pipeline flushes in flight. |
+| `redis_connector_pipeline_pending_acks` | Gauge | — | Current FIFO offset ack queue depth in the pipeline. |
+| `redis_connector_last_flush_timestamp_seconds` | Gauge | — | Unix timestamp of most recent successful batch flush. |
+| `redis_connector_pool_total_conns` | Gauge | `instance` | Total connections in the `go-redis` pool. |
+| `redis_connector_pool_idle_conns` | Gauge | `instance` | Idle connections in the `go-redis` pool. |
+| `redis_connector_pool_stale_conns_total` | Counter | `instance` | Total stale connections removed from the pool. |
+| `redis_connector_pool_timeouts_total` | Counter | `instance` | Total connection wait timeouts in the pool. |
+| `redis_connector_retried_commands_total` | Counter | — | Total Redis commands re-sent after transient errors. |
+| `redis_connector_bulk_request_total` | Counter | `result` | Completed batch flushes (`success`, `error`). |
+| `redis_connector_batch_flush_total` | Counter | `reason` | Flushes by trigger (`size`, `bytes`, `batch_end`, `ticker`, `shutdown`). |
+| `redis_connector_command_error_total` | Counter | `reason` | Failed commands (`oom`, `busy`, `loading`, `tryagain`, `clusterdown`, `masterdown`, `readonly`, `timeout`, `network`, `canceled`, `other`). |
+| `redis_connector_event_skipped_total` | Counter | — | Events discarded by mapper or with unknown kind. |
+| `redis_connector_pipeline_slot_wait_total` | Counter | — | Pipeline waits for a free in-flight flush slot. |
+| `redis_connector_pipeline_key_conflict_wait_total` | Counter | — | Pipeline waits on an ordering key conflict. |
+| `redis_connector_command_total` | Counter | `result`, `operation`, `target` | Executed commands (max 1000 label combinations, `__other__` overflow). |
+
+</details>
+
+## Development
+
+```bash
+make test                # Unit tests with -race
+make lint                # golangci-lint v2.15.0 (root + test/integration)
+make build-examples      # Build example modules
+make compose             # Start Couchbase 8.0.4 + Standalone/Sentinel/Cluster Redis 8
+make compose-standalone  # Start Couchbase + Standalone Redis only
+make test-integration    # Live E2E tests with -race
+make compose-down        # Stop and remove containers/volumes
 ```
 
-**Multiple Operations Example:**
+## Security · Contributing · License
 
-```go
-func multiMapper(event couchbase.Context) []redis.Model {
-  key := string(event.Event.Key)
-  value := string(event.Event.Value)
-
-  return []redis.Model{
-    // Store as string
-    &redis.Set{
-      Key:   fmt.Sprintf("doc:%s", key),
-      Value: value,
-      TTL:   time.Hour * 24,
-    },
-    // Store in hash for indexing
-    &redis.HSet{
-      Key:   "docs:index",
-      Field: key,
-      Value: time.Now().Unix(),
-    },
-  }
-}
-```
-
-**Raw Command Example:**
-
-```go
-func rawMapper(event couchbase.Context) []redis.Model {
-  return []redis.Model{
-    &redis.Raw{
-      Operation: "ZADD",
-      Key:       "docs:timeline",
-      Args:      []interface{}{time.Now().Unix(), string(event.Event.Key)},
-    },
-  }
-}
-```
-
-`redis.Raw` can send any command, including module commands such as `HYRAT.SET` or `JSON.SET`, and it is
-pipelined like every other model. A Raw command is sent as `<Operation> <Key> <Args...>`; `Value` and `TTL`
-are only used when `Operation` is `SET` (`SET Key Value` with `TTL` as expiry) or `HSET` (`HSET Key Args[0] Args[1]`
-followed by `EXPIRE Key TTL`). `DEL` and `HDEL` use `Key` and `Args[0]`. A nil reply (for example from a
-command with `NX`/`XX`) is not an error.
-
-```go
-func hyratMapper(event couchbase.Context) []redis.Model {
-  return []redis.Model{
-    &redis.Raw{
-      Operation: "HYRAT.SET",
-      Key:       string(event.Event.Key),
-      Args:      []interface{}{string(event.Event.Value)},
-    },
-  }
-}
-```
-
-### How Writes Are Batched
-
-The DCP listener only appends the commands returned by the mapper to a pending batch and acknowledges the
-event. A background flusher sends everything that is pending as one pipeline per Redis instance while new
-events keep accumulating, so batches grow with the load (up to `batchSizeLimit` commands or
-`batchByteSizeLimit` bytes) and an event is written as soon as the previous pipeline completes. When the
-pending batch is full the listener waits, which applies back-pressure to the DCP stream.
-
-The checkpoint is committed every `batchTickerDuration`, and also before the streams stop for a rebalance or
-shutdown, but only after every acknowledged event has been written to Redis. After a crash the connector
-replays events from the last checkpoint (at-least-once), so mapper commands should be idempotent, as before.
-
-## Configuration Examples
-
-### Standalone Redis Configuration
-
-```yaml
-redis:
-  host: localhost
-  port: 6379
-  password: ""
-  db: 0
-```
-
-### Redis Sentinel Configuration
-
-```yaml
-redis:
-  db: 0
-  sentinel:
-    masterName: mymaster
-    sentinelAddrs:
-      - localhost:26379
-      - localhost:26380
-      - localhost:26381
-    password: ""
-```
-
-### Redis Cluster Configuration
-
-```yaml
-redis:
-  cluster:
-    addrs:
-      - localhost:7000
-      - localhost:7001
-      - localhost:7002
-      - localhost:7003
-      - localhost:7004
-      - localhost:7005
-    routeByLatency: false
-    routeRandomly: false
-    readOnly: false
-```
-
-### Multiple Redis Instances Configuration
-
-The top-level `redis` block is the default instance. Additional named instances go under `redis.instances`, and a collection is routed to one of them with `collectionKeyMapping[].target`. Collections without a `target` keep writing to the default instance.
-
-```yaml
-redis:
-  host: localhost            # default instance
-  port: 6379
-  instances:
-    cache-eu:
-      host: redis-eu
-      port: 6379
-      username: eu-user
-      password: eu-pass
-    cache-cluster:
-      cluster:
-        addrs:
-          - redis-c-1:7000
-          - redis-c-2:7001
-        password: cluster-pass
-  collectionKeyMapping:
-    - collection: products
-      keyPrefix: "product:"
-      target: cache-eu       # -> cache-eu
-    - collection: orders
-      keyPrefix: "order:"
-      target: cache-cluster  # -> cache-cluster
-    - collection: users
-      keyPrefix: "user:"     # no target -> default instance
-```
-
-Each instance uses only its own credentials; nothing is inherited from the default instance. An unknown `target`, or an instance without `host`, `sentinel` or `cluster`, fails at startup, before any connection is opened.
-
-Routing also applies to custom mappers: add a mapping entry with just `collection` and `target`, and `event.RedisClient` inside the mapper is the client of that instance.
-
-To keep passwords out of the YAML file, load the config yourself and fill them in before building the connector:
-
-```go
-file, _ := os.ReadFile("config.yml")
-var cfg config.Connector
-_ = yaml.Unmarshal(file, &cfg)
-
-instance := cfg.Redis.Instances["cache-eu"]
-instance.Password = os.Getenv("CACHE_EU_PASSWORD")
-cfg.Redis.Instances["cache-eu"] = instance
-
-connector, err := dcpredis.NewConnectorBuilder(&cfg).Build()
-```
-
-### Dcp Configuration
-
-Check out on [go-dcp](https://github.com/Trendyol/go-dcp#configuration)
-
-### Redis Specific Configuration
-
-| Variable                     | Type                   | Required | Default | Description                                                                                        |
-| ---------------------------- | ---------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------- |
-| `redis.host`                 | string                 | yes\*    |         | Redis host (\*required if not using Sentinel)                                                      |
-| `redis.port`                 | int                    | no       | 6379    | Redis port                                                                                         |
-| `redis.username`             | string                 | no       |         | Redis username (Redis 6.0+)                                                                        |
-| `redis.password`             | string                 | no       |         | Redis password                                                                                     |
-| `redis.db`                   | int                    | no       | 0       | Redis database number                                                                              |
-| `redis.defaultTTL`           | time.Duration          | no       |         | Default TTL for keys                                                                               |
-| `redis.batchTickerDuration`  | time.Duration          | no       | 10s     | Checkpoint commit interval. The commit waits until every acknowledged event is written to Redis    |
-| `redis.batchSizeLimit`       | int                    | no       | 1000    | Maximum number of commands in one pipeline; the DCP listener waits while the pending batch is full |
-| `redis.batchByteSizeLimit`   | int, string            | no       | 10mb    | Maximum estimated payload of one pipeline, as bytes (`10485760`) or a size string (`10mb`)         |
-| `redis.maxRetries`           | int                    | no       | 30      | Retries of a command that failed with a transient error; `-1` disables retries. Backoff starts at 5ms and doubles, capped at 1s for back-pressure errors (`OOM`, `BUSY`, `TRYAGAIN`, ~23s total) and 3s for failover / topology / network errors (~65s total, cluster slot map is reloaded before each retry) |
-| `redis.collectionKeyMapping` | []CollectionKeyMapping | no       |         | Will be used for default mapper. Please read the next topic.                                       |
-| `redis.sentinel`             | RedisSentinel          | no       |         | Redis Sentinel configuration for high availability                                                 |
-| `redis.cluster`              | RedisCluster           | no       |         | Redis Cluster configuration for horizontal scaling                                                 |
-| `redis.instances`            | map[string]RedisInstance | no     |         | Additional named Redis instances. Please read the Multiple Redis Instances topic.                  |
-
-### Redis Instance Configuration
-
-Every entry under `redis.instances.<name>` accepts the same connection fields as the top-level `redis` block.
-
-| Variable                           | Type          | Required | Default | Description                                            |
-| ---------------------------------- | ------------- | -------- | ------- | ------------------------------------------------------ |
-| `redis.instances.<name>.host`      | string        | yes\*    |         | Redis host (\*required if not using Sentinel/Cluster)  |
-| `redis.instances.<name>.port`      | int           | no       | 6379    | Redis port                                             |
-| `redis.instances.<name>.username`  | string        | no       |         | Redis username (Redis 6.0+)                            |
-| `redis.instances.<name>.password`  | string        | no       |         | Redis password                                         |
-| `redis.instances.<name>.db`        | int           | no       | 0       | Redis database number                                  |
-| `redis.instances.<name>.sentinel`  | RedisSentinel | no       |         | Sentinel configuration, same fields as `redis.sentinel` |
-| `redis.instances.<name>.cluster`   | RedisCluster  | no       |         | Cluster configuration, same fields as `redis.cluster`   |
-
-### Redis Sentinel Configuration
-
-| Variable                       | Type     | Required | Default | Description                                                       |
-| ------------------------------ | -------- | -------- | ------- | ----------------------------------------------------------------- |
-| `redis.sentinel.masterName`    | string   | yes      |         | Name of the Redis master in Sentinel configuration                |
-| `redis.sentinel.sentinelAddrs` | []string | yes      |         | List of Sentinel addresses (host:port)                            |
-| `redis.sentinel.username`      | string   | no       |         | Sentinel-specific username (overrides redis.username if provided) |
-| `redis.sentinel.password`      | string   | no       |         | Sentinel-specific password (overrides redis.password if provided) |
-
-### Redis Cluster Configuration
-
-| Variable                     | Type     | Required | Default | Description                                                         |
-| ---------------------------- | -------- | -------- | ------- | ------------------------------------------------------------------- |
-| `redis.cluster.addrs`        | []string | yes      |         | List of Redis Cluster node addresses (host:port)                    |
-| `redis.cluster.username`     | string   | no       |         | Cluster-specific username (overrides redis.username if provided)    |
-| `redis.cluster.password`     | string   | no       |         | Cluster-specific password (overrides redis.password if provided)    |
-| `redis.cluster.routeByLatency` | bool   | no       | false   | Route commands to the node with lowest latency                      |
-| `redis.cluster.routeRandomly`  | bool   | no       | false   | Route commands randomly to distribute load                          |
-| `redis.cluster.readOnly`       | bool   | no       | false   | Allow read operations on replica nodes                              |
-
-### Collection Key Mapping Configuration
-
-Collection key mapping configuration is optional. The default mapper needs an entry for every collection it handles. With a custom mapper function only `target` is used, so you need entries only for collections you want routed to another Redis instance; the remaining fields are ignored.
-
-| Variable                                   | Type          | Required | Default | Description                                                      |
-| ------------------------------------------ | ------------- | -------- | ------- | ---------------------------------------------------------------- |
-| `redis.collectionKeyMapping[].collection`  | string        | yes      |         | Couchbase collection name                                        |
-| `redis.collectionKeyMapping[].keyPrefix`   | string        | no       |         | Prefix to add to Redis keys                                      |
-| `redis.collectionKeyMapping[].keySuffix`   | string        | no       |         | Suffix to add to Redis keys                                      |
-| `redis.collectionKeyMapping[].storageType` | string        | no       | string  | Storage type: "string", "hash", "json"                           |
-| `redis.collectionKeyMapping[].ttl`         | time.Duration | no       |         | TTL for this collection's keys                                   |
-| `redis.collectionKeyMapping[].hashField`   | string        | no       | value   | Field name when using hash storage type                          |
-| `redis.collectionKeyMapping[].target`      | string        | no       |         | Name of a `redis.instances` entry; empty writes to the default Redis |
-
-## Exposed metrics
-
-| Metric Name                                     | Description                   | Labels | Value Type |
-| ----------------------------------------------- | ----------------------------- | ------ | ---------- |
-| redis_connector_latency_ms                      | Time to adding to the batch.  | N/A    | Gauge      |
-| redis_connector_bulk_request_process_latency_ms | Time to process bulk request. | N/A    | Gauge      |
-| redis_connector_bulk_request_size               | Number of commands in the last pipeline sent to Redis. | N/A    | Gauge      |
-| redis_connector_retried_commands_total          | Total number of Redis commands re-sent after a transient error. | N/A    | Counter    |
-
-You can also use all DCP-related metrics explained [here](https://github.com/Trendyol/go-dcp#exposed-metrics).
-All DCP-related metrics are automatically injected. It means you don't need to do anything.
-
-## Contributing
-
-Go Dcp Redis is always open for direct contributions. For more information please check
-our [Contribution Guideline document](./CONTRIBUTING.md).
-
-## License
-
-Released under the [MIT License](LICENSE).
+See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Released under the MIT License.
