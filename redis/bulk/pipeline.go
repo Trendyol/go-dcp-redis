@@ -2,10 +2,11 @@ package bulk
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
+	"math/big"
 	"net"
 	"strings"
 	"sync"
@@ -362,8 +363,11 @@ func jitteredBackoff(base time.Duration) time.Duration {
 	if span <= 0 {
 		return base
 	}
-	//nolint:gosec // non-cryptographic jitter for retry backoff
-	return (base - span) + time.Duration(rand.Int64N(int64(span*2)+1))
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(span*2)+1))
+	if err != nil {
+		return base
+	}
+	return (base - span) + time.Duration(n.Int64())
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {
