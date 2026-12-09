@@ -3,116 +3,85 @@ name: Integration
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/dependabot.yml'
+      - 'LICENSE'
   pull_request:
     branches: [master]
     types: [opened, reopened, synchronize]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/dependabot.yml'
+      - 'LICENSE'
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  integration-standalone:
+  integration:
+    name: Integration (${{ matrix.mode }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: Standalone
+            compose_target: compose-standalone
+            test_pattern: '^Test(RedisStandalone|LiveMutations|SinkResponseHandler|FiniteMode|TwoPod|BoundedShutdown)'
+          - mode: Sentinel
+            compose_target: compose-sentinel
+            test_pattern: '^TestRedisSentinel$'
+          - mode: Cluster
+            compose_target: compose-cluster
+            test_pattern: '^TestRedisCluster$'
+          - mode: Multi-Instance
+            compose_target: compose-multi
+            test_pattern: '^TestRedisMultiInstance$'
+    env:
+      CB_HOST: localhost:8091
+      CB_USERNAME: user
+      CB_PASSWORD: password
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26"
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/integration/go.sum
 
-      - name: Start containers for standalone Redis
-        run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis
+      - name: Start Couchbase and Redis (${{ matrix.mode }})
+        run: make ${{ matrix.compose_target }}
 
-      - name: Docker status
-        run: sleep 60 && docker ps -a && docker logs go-dcp-redis-couchbase-1 && docker logs go-dcp-redis-redis-1
-
-      - name: Integration Test - Standalone Redis
-        run: cd test/integration && go test -v -run TestRedisStandalone redis_standalone_integration_test.go common.go
-
-  integration-sentinel:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 1
-
-      - name: Set up Go
-        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
-        with:
-          go-version: "1.26"
-
-      - name: Start containers for Redis Sentinel
-        run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis-master redis-sentinel-1 redis-sentinel-2 redis-sentinel-3
-
-      - name: Docker status
-        run: sleep 60 && docker ps -a && docker logs go-dcp-redis-couchbase-1 && docker logs go-dcp-redis-redis-master-1
-
-      - name: Wait for Sentinel
-        run: sleep 30 && docker logs go-dcp-redis-redis-sentinel-1-1 && docker logs go-dcp-redis-redis-sentinel-2-1 && docker logs go-dcp-redis-redis-sentinel-3-1
-
-      - name: Integration Test - Redis Sentinel
-        run: cd test/integration && go test -v -run TestRedisSentinel redis_sentinel_integration_test.go common.go
-        env:
-          INPUT_PUBLISH: false
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  integration-cluster:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 1
-
-      - name: Set up Go
-        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
-        with:
-          go-version: "1.26"
-
-      - name: Start containers for Redis Cluster
+      - name: Run integration tests (${{ matrix.mode }})
         run: |
-          docker compose up --wait --build --force-recreate --remove-orphans couchbase redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-4 redis-cluster-5 redis-cluster-6
-          docker compose up --no-deps --exit-code-from redis-cluster-init redis-cluster-init
+          go mod download
+          go mod verify
+          (cd test/integration && go mod download && go mod verify && go test -v -race -count=1 -timeout=10m -run '${{ matrix.test_pattern }}' .)
 
-      - name: Docker status
-        run: sleep 60 && docker ps -a && docker logs go-dcp-redis-couchbase-1 && docker logs go-dcp-redis-redis-cluster-1-1
+      - name: Collect container logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
 
-      - name: Wait for Cluster
-        run: sleep 30 && docker logs go-dcp-redis-redis-cluster-1-1 && docker logs go-dcp-redis-redis-cluster-2-1 && docker logs go-dcp-redis-redis-cluster-3-1 && docker logs go-dcp-redis-redis-cluster-4-1 && docker logs go-dcp-redis-redis-cluster-5-1 && docker logs go-dcp-redis-redis-cluster-6-1
-
-      - name: Integration Test - Redis Cluster
-        run: cd test/integration && go test -v -run TestRedisCluster redis_cluster_integration_test.go common.go
-        env:
-          INPUT_PUBLISH: false
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  integration-multi:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 1
-
-      - name: Set up Go
-        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
-        with:
-          go-version: "1.26"
-
-      - name: Start containers for multiple Redis instances
-        run: docker compose up --wait --build --force-recreate --remove-orphans couchbase redis redis-master
-
-      - name: Docker status
-        run: sleep 60 && docker ps -a && docker logs go-dcp-redis-couchbase-1 && docker logs go-dcp-redis-redis-1 && docker logs go-dcp-redis-redis-master-1
-
-      - name: Integration Test - Multiple Redis Instances
-        run: cd test/integration && go test -v -run TestRedisMultiInstance redis_multi_integration_test.go common.go
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v --remove-orphans

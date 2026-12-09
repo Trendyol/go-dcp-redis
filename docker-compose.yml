@@ -1,160 +1,220 @@
-version: "3.8"
 services:
   couchbase:
     build:
       context: "test/couchbase"
     ports:
-      - "8091:8091"
-      - "11210:11210"
+      - "127.0.0.1:8091:8091"
+      - "127.0.0.1:11210:11210"
     healthcheck:
-      test:
-        [
-          "CMD",
-          "curl",
-          "-f",
-          "http://user:123456@localhost:8091/pools/default/buckets/dcp-test",
-        ]
+      test: ["CMD-SHELL", "test -f /tmp/cb-ready && curl -sf --max-time 5 -u user:password http://127.0.0.1:8091/pools/default/buckets/dcp-test >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  redis:
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 2s
       timeout: 3s
-      retries: 60
-  redis:
-    image: redis:8-alpine
-    ports:
-      - "6379:6379"
-    command: redis-server --appendonly yes
+      retries: 30
     volumes:
       - redis_data:/data
 
   redis-master:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     command: redis-server --appendonly yes --port 6379
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_master_data:/data
 
   redis-sentinel-1:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "26379:26379"
+      - "127.0.0.1:26379:26379"
     command: >
       sh -c "
-      sleep 5 &&
       REDIS_MASTER_IP=$$(getent hosts redis-master | awk '{print $$1}') &&
       echo \"port 26379\" > /tmp/sentinel.conf &&
       echo \"sentinel monitor mymaster $$REDIS_MASTER_IP 6379 2\" >> /tmp/sentinel.conf &&
       echo \"sentinel down-after-milliseconds mymaster 5000\" >> /tmp/sentinel.conf &&
       echo \"sentinel failover-timeout mymaster 10000\" >> /tmp/sentinel.conf &&
       echo \"sentinel parallel-syncs mymaster 1\" >> /tmp/sentinel.conf &&
-      redis-sentinel /tmp/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       "
     depends_on:
-      - redis-master
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 26379 sentinel get-master-addr-by-name mymaster | grep -q ."]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   redis-sentinel-2:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "26380:26379"
+      - "127.0.0.1:26380:26379"
     command: >
       sh -c "
-      sleep 5 &&
       REDIS_MASTER_IP=$$(getent hosts redis-master | awk '{print $$1}') &&
       echo \"port 26379\" > /tmp/sentinel.conf &&
       echo \"sentinel monitor mymaster $$REDIS_MASTER_IP 6379 2\" >> /tmp/sentinel.conf &&
       echo \"sentinel down-after-milliseconds mymaster 5000\" >> /tmp/sentinel.conf &&
       echo \"sentinel failover-timeout mymaster 10000\" >> /tmp/sentinel.conf &&
       echo \"sentinel parallel-syncs mymaster 1\" >> /tmp/sentinel.conf &&
-      redis-sentinel /tmp/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       "
     depends_on:
-      - redis-master
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 26379 sentinel get-master-addr-by-name mymaster | grep -q ."]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   redis-sentinel-3:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "26381:26379"
+      - "127.0.0.1:26381:26379"
     command: >
       sh -c "
-      sleep 5 &&
       REDIS_MASTER_IP=$$(getent hosts redis-master | awk '{print $$1}') &&
       echo \"port 26379\" > /tmp/sentinel.conf &&
       echo \"sentinel monitor mymaster $$REDIS_MASTER_IP 6379 2\" >> /tmp/sentinel.conf &&
       echo \"sentinel down-after-milliseconds mymaster 5000\" >> /tmp/sentinel.conf &&
       echo \"sentinel failover-timeout mymaster 10000\" >> /tmp/sentinel.conf &&
       echo \"sentinel parallel-syncs mymaster 1\" >> /tmp/sentinel.conf &&
-      redis-sentinel /tmp/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       "
     depends_on:
-      - redis-master
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 26379 sentinel get-master-addr-by-name mymaster | grep -q ."]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
-  # Redis Cluster nodes
   redis-cluster-1:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7000:7000"
-    command: redis-server --port 7000 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7000:7000"
+    command: redis-server --port 7000 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7000 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_1:/data
 
   redis-cluster-2:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7001:7001"
-    command: redis-server --port 7001 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7001:7001"
+    command: redis-server --port 7001 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7001 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_2:/data
 
   redis-cluster-3:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7002:7002"
-    command: redis-server --port 7002 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7002:7002"
+    command: redis-server --port 7002 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7002 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_3:/data
 
   redis-cluster-4:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7003:7003"
-    command: redis-server --port 7003 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7003:7003"
+    command: redis-server --port 7003 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7003 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_4:/data
 
   redis-cluster-5:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7004:7004"
-    command: redis-server --port 7004 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7004:7004"
+    command: redis-server --port 7004 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7004 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_5:/data
 
   redis-cluster-6:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     ports:
-      - "7005:7005"
-    command: redis-server --port 7005 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no --appendonly yes
+      - "127.0.0.1:7005:7005"
+    command: redis-server --port 7005 --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 7005 ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     volumes:
       - redis_cluster_6:/data
 
   redis-cluster-init:
-    image: redis:8-alpine
+    image: redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
     depends_on:
-      - redis-cluster-1
-      - redis-cluster-2
-      - redis-cluster-3
-      - redis-cluster-4
-      - redis-cluster-5
-      - redis-cluster-6
+      redis-cluster-1:
+        condition: service_healthy
+      redis-cluster-2:
+        condition: service_healthy
+      redis-cluster-3:
+        condition: service_healthy
+      redis-cluster-4:
+        condition: service_healthy
+      redis-cluster-5:
+        condition: service_healthy
+      redis-cluster-6:
+        condition: service_healthy
     command: >
       sh -c "
-      sleep 10 &&
       CLUSTER1_IP=$$(getent hosts redis-cluster-1 | awk '{print $$1}') &&
       CLUSTER2_IP=$$(getent hosts redis-cluster-2 | awk '{print $$1}') &&
       CLUSTER3_IP=$$(getent hosts redis-cluster-3 | awk '{print $$1}') &&
       CLUSTER4_IP=$$(getent hosts redis-cluster-4 | awk '{print $$1}') &&
       CLUSTER5_IP=$$(getent hosts redis-cluster-5 | awk '{print $$1}') &&
       CLUSTER6_IP=$$(getent hosts redis-cluster-6 | awk '{print $$1}') &&
-      redis-cli --cluster create $$CLUSTER1_IP:7000 $$CLUSTER2_IP:7001 $$CLUSTER3_IP:7002 $$CLUSTER4_IP:7003 $$CLUSTER5_IP:7004 $$CLUSTER6_IP:7005 --cluster-replicas 1 --cluster-yes
+      redis-cli --cluster create $$CLUSTER1_IP:7000 $$CLUSTER2_IP:7001 $$CLUSTER3_IP:7002 $$CLUSTER4_IP:7003 $$CLUSTER5_IP:7004 $$CLUSTER6_IP:7005 --cluster-replicas 1 --cluster-yes &&
+      for i in $$(seq 1 30); do
+        if redis-cli -h $$CLUSTER1_IP -p 7000 cluster info | grep -q 'cluster_state:ok'; then
+          exit 0
+        fi
+        sleep 1
+      done &&
+      exit 1
       "
     restart: "no"
 

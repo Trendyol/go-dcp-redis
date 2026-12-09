@@ -107,7 +107,7 @@ func TestRawCommandIsWrittenThroughPipeline(t *testing.T) {
 	hyrat := newFakeHyrat(t, m)
 	acks := &ackCounter{}
 
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		key := fmt.Sprintf("doc:%d", i)
 		b.AddActions(acks.ctx(), time.Now(), "_default", []redis.Model{hyratSet(key, fmt.Sprintf(`{"v":%d}`, i))})
 	}
@@ -116,7 +116,7 @@ func TestRawCommandIsWrittenThroughPipeline(t *testing.T) {
 	if got := acks.n.Load(); got != 500 {
 		t.Fatalf("acked %d events, want 500", got)
 	}
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		if got, want := hyrat.get(fmt.Sprintf("doc:%d", i)), fmt.Sprintf(`{"v":%d}`, i); got != want {
 			t.Fatalf("doc:%d = %q, want %q", i, got, want)
 		}
@@ -172,7 +172,7 @@ func TestSameKeyKeepsDCPOrder(t *testing.T) {
 	b, m := newTestBulk(t, config.Redis{BatchSizeLimit: 7}, nil)
 	hyrat := newFakeHyrat(t, m)
 
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "_default", []redis.Model{hyratSet("k", fmt.Sprint(i))})
 	}
 	waitDrained(b)
@@ -265,7 +265,7 @@ func TestCommitOnlyAfterAckedEventsAreWritten(t *testing.T) {
 	commits := make(chan int64, 1)
 	b, m := newTestBulk(t, config.Redis{}, func() {
 		n := acks.n.Load()
-		for i := int64(0); i < n; i++ {
+		for i := range n {
 			if hyrat.get(fmt.Sprintf("doc:%d", i)) == "" {
 				panic(fmt.Sprintf("checkpoint committed before doc:%d was written", i))
 			}
@@ -278,7 +278,7 @@ func TestCommitOnlyAfterAckedEventsAreWritten(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 300; i++ {
+		for i := range 300 {
 			b.AddActions(acks.ctx(), time.Now(), "_default", []redis.Model{hyratSet(fmt.Sprintf("doc:%d", i), "v")})
 		}
 	}()
@@ -317,7 +317,7 @@ func TestBackPressureBoundsPendingBatch(t *testing.T) {
 			b.mu.Unlock()
 		}
 	}()
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "_default", []redis.Model{hyratSet(fmt.Sprint(i), "v")})
 	}
 	waitDrained(b)
@@ -334,7 +334,7 @@ func TestBackPressureBoundsPendingBatch(t *testing.T) {
 func TestOversizedEventIsAcceptedIntoEmptyBatch(t *testing.T) {
 	b, _ := newTestBulk(t, config.Redis{BatchSizeLimit: 2, BatchByteSizeLimit: "1kb"}, nil)
 	actions := make([]redis.Model, 0, 10)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		actions = append(actions, &redis.Set{Key: fmt.Sprint(i), Value: strings.Repeat("x", 512)})
 	}
 	acks := &ackCounter{}
@@ -352,12 +352,12 @@ func TestRebalancingDrainsCommitsAndRejects(t *testing.T) {
 	hyrat.delay = 5 * time.Millisecond
 	b.started = true
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "_default", []redis.Model{hyratSet(fmt.Sprint(i), "v")})
 	}
 	b.PrepareStartRebalancing()
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		if hyrat.get(fmt.Sprint(i)) != "v" {
 			t.Fatalf("event %d was not written before the streams stopped", i)
 		}
@@ -389,7 +389,7 @@ func TestCloseWritesPendingCommands(t *testing.T) {
 	b := newBulk(config.Redis{}, c, nil, nil)
 	go b.runFlusher()
 
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "_default", []redis.Model{hyratSet(fmt.Sprint(i), "v")})
 	}
 	b.Close()
@@ -409,7 +409,7 @@ func TestCollectionsAreWrittenToTheirInstance(t *testing.T) {
 	go b.runFlusher()
 	defer b.Close()
 
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "products", []redis.Model{&redis.Set{Key: fmt.Sprint("p", i), Value: "eu"}})
 		b.AddActions((&ackCounter{}).ctx(), time.Now(), "users", []redis.Model{&redis.Set{Key: fmt.Sprint("u", i), Value: "def"}})
 	}
@@ -446,10 +446,10 @@ func TestRetrySet(t *testing.T) {
 }
 
 // redisErr is a server error reply, like the errors go-redis returns for "-ERR ..." replies.
-type redisErr string
+type redisError string
 
-func (e redisErr) Error() string { return string(e) }
-func (redisErr) RedisError()     {}
+func (e redisError) Error() string { return string(e) }
+func (redisError) RedisError()     {}
 
 func TestIsRetryableError(t *testing.T) {
 	tests := []struct {
@@ -457,20 +457,20 @@ func TestIsRetryableError(t *testing.T) {
 		name string
 		want bool
 	}{
-		{name: "hyrat oom", err: redisErr("OOM hyrat mutation memory limit reached"), want: true},
-		{name: "redis oom", err: redisErr("OOM command not allowed when used memory > 'maxmemory'."), want: true},
-		{name: "busy", err: redisErr("BUSY Redis-Hyrat is warming up storage"), want: true},
-		{name: "loading", err: redisErr("LOADING Redis is loading the dataset in memory"), want: true},
-		{name: "tryagain", err: redisErr("TRYAGAIN Multiple keys request during rehashing of slot"), want: true},
-		{name: "clusterdown", err: redisErr("CLUSTERDOWN The cluster is down"), want: true},
-		{name: "readonly", err: redisErr("READONLY You can't write against a read only replica."), want: true},
-		{name: "moved", err: redisErr("MOVED 3999 127.0.0.1:6381"), want: true},
-		{name: "ask", err: redisErr("ASK 3999 127.0.0.1:6381"), want: true},
+		{name: "hyrat oom", err: redisError("OOM hyrat mutation memory limit reached"), want: true},
+		{name: "redis oom", err: redisError("OOM command not allowed when used memory > 'maxmemory'."), want: true},
+		{name: "busy", err: redisError("BUSY Redis-Hyrat is warming up storage"), want: true},
+		{name: "loading", err: redisError("LOADING Redis is loading the dataset in memory"), want: true},
+		{name: "tryagain", err: redisError("TRYAGAIN Multiple keys request during rehashing of slot"), want: true},
+		{name: "clusterdown", err: redisError("CLUSTERDOWN The cluster is down"), want: true},
+		{name: "readonly", err: redisError("READONLY You can't write against a read only replica."), want: true},
+		{name: "moved", err: redisError("MOVED 3999 127.0.0.1:6381"), want: true},
+		{name: "ask", err: redisError("ASK 3999 127.0.0.1:6381"), want: true},
 		{name: "eof", err: io.EOF, want: true},
 		{name: "deadline", err: context.DeadlineExceeded, want: true},
-		{name: "busygroup is not busy", err: redisErr("BUSYGROUP Consumer Group name already exists"), want: false},
-		{name: "wrongtype", err: redisErr("WRONGTYPE Operation against a key holding the wrong kind of value"), want: false},
-		{name: "syntax", err: redisErr("ERR syntax error"), want: false},
+		{name: "busygroup is not busy", err: redisError("BUSYGROUP Consumer Group name already exists"), want: false},
+		{name: "wrongtype", err: redisError("WRONGTYPE Operation against a key holding the wrong kind of value"), want: false},
+		{name: "syntax", err: redisError("ERR syntax error"), want: false},
 		{name: "closed client", err: goredis.ErrClosed, want: false},
 		{name: "canceled", err: context.Canceled, want: false},
 	}
@@ -560,11 +560,11 @@ func TestClusterStateReloadOnFailoverError(t *testing.T) {
 	}
 }
 
-// retryBudget sums the sleeps of maxRetries retries starting at the default min backoff.
+// retryBudget sums the base sleeps of maxRetries retries starting at defaultRetryMinBackoff.
 func retryBudget(maxRetries int, backpressureOnly bool) time.Duration {
 	total := time.Duration(0)
 	backoff := defaultRetryMinBackoff
-	for i := 0; i < maxRetries; i++ {
+	for range maxRetries {
 		total += backoff
 		backoff = nextBackoff(backoff, defaultRetryMaxBackoff, backpressureOnly)
 	}
@@ -572,12 +572,11 @@ func retryBudget(maxRetries int, backpressureOnly bool) time.Duration {
 }
 
 func TestDefaultRetryBudget(t *testing.T) {
-	// Sustained OOM / BUSY back-pressure must not crash the connector sooner than the old
-	// defaults did (10 retries, 100ms..3s backoff = ~18s).
+	// Sustained OOM / BUSY back-pressure must tolerate >= 20s before exhausting retries.
 	if got := retryBudget(config.DefaultMaxRetries, true); got < 20*time.Second {
 		t.Errorf("back-pressure retry budget = %v, want >= 20s", got)
 	}
-	// A Redis Cluster failover (node timeout + election) must be survivable.
+	// A Redis Cluster failover (node timeout + election) must be survivable (>= 60s).
 	if got := retryBudget(config.DefaultMaxRetries, false); got < 60*time.Second {
 		t.Errorf("failover retry budget = %v, want >= 60s", got)
 	}

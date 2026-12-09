@@ -1,17 +1,23 @@
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
+WORKDIR /project
 
 COPY . .
-RUN go build -o example .
 
-FROM alpine:latest
+WORKDIR /project/example/sentinel
+
+RUN go mod download
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o example main.go
+
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+WORKDIR /app
+
 RUN apk --no-cache add ca-certificates
-WORKDIR /root/
 
-COPY --from=builder /app/example .
-COPY --from=builder /app/config.yml .
+COPY --from=builder --chmod=0555 /project/example/sentinel/example ./example
+COPY --from=builder --chmod=0444 /project/example/sentinel/config.yml ./config.yml
 
-CMD ["./example"]
+USER 65532:65532
+
+ENTRYPOINT ["./example"]
