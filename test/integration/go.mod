@@ -5,7 +5,7 @@ go 1.26.0
 replace github.com/Trendyol/go-dcp-redis => ../../.
 
 require (
-	github.com/Trendyol/go-dcp v1.4.3
+	github.com/Trendyol/go-dcp v1.4.5
 	github.com/Trendyol/go-dcp-redis v0.0.0
 	github.com/couchbase/gocbcore/v10 v10.10.1
 	github.com/redis/go-redis/v9 v9.24.1

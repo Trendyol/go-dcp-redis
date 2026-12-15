@@ -7,7 +7,7 @@ replace github.com/Trendyol/go-dcp-redis => ../../
 require github.com/Trendyol/go-dcp-redis v0.0.0-00010101000000-000000000000
 
 require (
-	github.com/Trendyol/go-dcp v1.4.3 // indirect
+	github.com/Trendyol/go-dcp v1.4.5 // indirect
 	github.com/ansrivas/fiberprometheus/v2 v2.18.0 // indirect
 	github.com/asaskevich/EventBus v0.0.0-20200907212545-49d423059eef // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
