@@ -1,5 +1,5 @@
-github.com/Trendyol/go-dcp v1.4.3 h1:CFdxUlXEiPEwsJitTBLTi4tkKx5qb0k4mSnk0HOaOSQ=
-github.com/Trendyol/go-dcp v1.4.3/go.mod h1:gr/ItL8sIGhRvkuOcwFkn+MWLcqeZQR9YGwnUobPq3g=
+github.com/Trendyol/go-dcp v1.4.5 h1:QrpwQ5Wig8kMyEC69xJ/FpcInuRk17DyZ1UK7ydi2DA=
+github.com/Trendyol/go-dcp v1.4.5/go.mod h1:gr/ItL8sIGhRvkuOcwFkn+MWLcqeZQR9YGwnUobPq3g=
 github.com/alicebob/miniredis/v2 v2.41.0 h1:LnpAh9DPc7EVkpykUnub2L+yPnZF1INHaNvdCMJSmqI=
 github.com/alicebob/miniredis/v2 v2.41.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
 github.com/ansrivas/fiberprometheus/v2 v2.18.0 h1:cxjAl2urLYbUu0/2KusrA8Vxkk/8v2WRzmlrhvsR3GE=
